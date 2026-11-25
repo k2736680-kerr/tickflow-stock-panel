@@ -193,7 +193,7 @@ function Step({ n, title, text }: { n: string; title: string; text: string }) {
 }
 
 function LiveReviewCard({ review }: { review: BeginnerLiveReview }) {
-  const sessions = review.sessions.filter(s => (s.picks && s.picks.length > 0) || s.pick_mode === 'e1_skip_regime').slice(0, 5)
+  const sessions = review.sessions.slice(0, 5)
   const bought = review.stats.rose_after_buy_n ?? 0
   const rose = review.stats.rose_after_buy_win ?? 0
   return (
@@ -210,7 +210,7 @@ function LiveReviewCard({ review }: { review: BeginnerLiveReview }) {
             <li key={session.as_of} className="py-2 text-sm">
               <div className="flex flex-wrap gap-x-3">
                 <span className="font-medium text-foreground">{session.as_of}</span>
-                {session.pick_mode === 'e1_skip_regime' ? (
+                {(session.picks?.length ?? 0) === 0 ? (
                   <span className="text-secondary">空仓</span>
                 ) : (
                   <span className="text-muted">{session.buy_date ? `次日 ${session.buy_date}` : '等收盘'}</span>
