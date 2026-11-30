@@ -727,6 +727,86 @@ def save_snapshot_if_absent(data_dir: Path, payload: dict[str, Any]) -> bool:
     return written
 
 
+def _session_closed(data_dir: Path, as_of: Any) -> bool:
+    """信号日的日K分区是否已按收盘写入(15:00 后或次日补写)。
+
+    盘中分区由实时快照落盘, mtime 早于 15:00。用它定版会把盘中结论锁死,
+    收盘后的正确名单反而进不来(11-25/11-27/11-30 三次事故的根因)。
+    """
+    day = _as_date(as_of)
+    if day is None:
+        return False
+    part = Path(data_dir) / "kline_daily" / f"date={day.isoformat()}" / "part.parquet"
+    try:
+        written = datetime.fromtimestamp(part.stat().st_mtime)
+    except OSError:
+        return False
+    if written.date() > day:
+        return True
+    return written.date() == day and written.hour >= 15
+
+
+def _snapshot_archived_at(data_dir: Path, as_of: Any) -> datetime | None:
+    """读定版写入时刻, 用于识别历史遗留的盘中定版。"""
+    day = _as_date(as_of)
+    if day is None:
+        return None
+    try:
+        conn = _connect(data_dir)
+        try:
+            row = conn.execute(
+                "SELECT archived_at FROM beginner_snapshots WHERE as_of = ?",
+                (day.isoformat(),),
+            ).fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return None
+    if not row:
+        return None
+    try:
+        return datetime.fromisoformat(str(row[0]))
+    except (ValueError, TypeError):
+        return None
+
+
+def _snapshot_is_intraday(stamp: datetime | None, as_of: Any) -> bool:
+    """定版是否写在信号日当天开盘前/盘中(15:00 前)。"""
+    day = _as_date(as_of)
+    return bool(
+        stamp is not None and day is not None
+        and stamp.date() == day and stamp.hour < 15
+    )
+
+
+def overwrite_snapshot(data_dir: Path, payload: dict[str, Any]) -> bool:
+    """用收盘数据替换盘中误定的快照; 只改定版, 不碰选股规则。"""
+    day = _as_date(payload.get("as_of"))
+    if day is None:
+        return False
+    body = json.dumps(
+        {k: v for k, v in payload.items() if k != "live_review"},
+        ensure_ascii=False,
+    )
+    try:
+        conn = _connect(data_dir)
+        try:
+            cur = conn.execute(
+                "UPDATE beginner_snapshots SET payload=?, archived_at=? WHERE as_of=?",
+                (body, datetime.now().isoformat(timespec="seconds"), day.isoformat()),
+            )
+            conn.commit()
+            written = cur.rowcount > 0
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        logger.warning("beginner snapshot overwrite failed: %s", exc)
+        return False
+    if written:
+        logger.info("beginner picks re-pinned with closed data: as_of=%s", day.isoformat())
+    return written
+
+
 _DISPLAY_KEYS = (
     "signal_note",
     "honesty",
@@ -741,21 +821,33 @@ _DISPLAY_KEYS = (
 
 
 def pin_or_restore(data_dir: Path, payload: dict[str, Any]) -> dict[str, Any]:
-    """Pin the signal-day list once. Later reads keep those picks.
+    """只用收盘数据定版; 盘中访问不改定版, 也不被盘中快照锁死。
 
     amt_q is a same-day cross-section rank, so a later refresh can change
     who is on the list. Buy instructions stay on the current code so the
     homepage does not keep an old sentence from the first snapshot.
     """
     with _LOCK:
-        snap = load_snapshot(data_dir, payload.get("as_of"))
+        as_of = payload.get("as_of")
+        closed = _session_closed(data_dir, as_of)
+        snap = load_snapshot(data_dir, as_of)
+        stamp = _snapshot_archived_at(data_dir, as_of)
+
         if snap is None:
-            save_snapshot_if_absent(data_dir, payload)
-        else:
-            display = {key: payload[key] for key in _DISPLAY_KEYS if key in payload}
-            payload.update(snap)
-            payload.update(display)
-            payload.pop("live_review", None)
+            # 盘中无定版: 返回实时候选, 但不落库, 等收盘分区落盘后再定版。
+            if closed:
+                save_snapshot_if_absent(data_dir, payload)
+            return payload
+
+        if closed and _snapshot_is_intraday(stamp, as_of):
+            # 存量盘中定版(历史事故) + 现已有收盘数据 -> 用收盘名单替换。
+            overwrite_snapshot(data_dir, payload)
+            return payload
+
+        display = {key: payload[key] for key in _DISPLAY_KEYS if key in payload}
+        payload.update(snap)
+        payload.update(display)
+        payload.pop("live_review", None)
         return payload
 
 
