@@ -1,10 +1,12 @@
 from __future__ import annotations
 
-from datetime import date, timedelta
+import os
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import polars as pl
 
+from app.services import beginner_pick_review as review
 from app.services.beginner_pick_review import (
     archive_payload,
     attach_review,
@@ -275,3 +277,61 @@ def test_rule_change_gate_opens_at_40_days_without_tuning():
     short = summarize({"sessions": sessions[:39]})
     assert short["rule_change"]["ready"] is False
     assert "只记不改" in short["rule_change"]["note"]
+
+
+def _day_partition(
+    data_dir: Path, day: str, *, mtime_hour: int, quote_ts_ms: int
+) -> None:
+    """造当日日K分区: mtime 与 quote_ts 分别控制"何时写"和"写的什么口径"。"""
+    part = data_dir / "kline_daily" / f"date={day}" / "part.parquet"
+    part.parent.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame({"symbol": ["600001.SH"], "quote_ts": [quote_ts_ms]}).write_parquet(part)
+    stamp = datetime.fromisoformat(f"{day}T{mtime_hour:02d}:30:00").timestamp()
+    os.utime(part, (stamp, stamp))
+
+
+def _no_settle(monkeypatch) -> None:
+    monkeypatch.setattr(
+        review, "settle_log", lambda repo, data_dir: {"purpose": "ledger", "sessions": []}
+    )
+
+
+def test_intraday_visit_does_not_archive_session(tmp_path: Path, monkeypatch):
+    """盘中访问不写账本: 12-01 09:31 把空名单写进账本就是这里漏的。"""
+    _no_settle(monkeypatch)
+    live_ms = int(datetime.fromisoformat("2026-12-01T09:31:00").timestamp() * 1000)
+    _day_partition(tmp_path, "2026-12-01", mtime_hour=9, quote_ts_ms=live_ms)
+    review.attach_review(
+        None,
+        tmp_path,
+        _payload("2026-12-01", [{"symbol": "003037.SZ", "name": "三和管桩", "close": 4.78}]),
+    )
+    assert load_log_readonly(tmp_path)["sessions"] == []
+
+
+def test_after_close_with_live_stamp_still_not_archived(tmp_path: Path, monkeypatch):
+    """15:00 后那一笔实时轮询也会写盘, 带实时时刻的分区仍按盘中处理。"""
+    _no_settle(monkeypatch)
+    live_ms = int(datetime.fromisoformat("2026-12-01T15:00:08").timestamp() * 1000)
+    _day_partition(tmp_path, "2026-12-01", mtime_hour=15, quote_ts_ms=live_ms)
+    review.attach_review(
+        None,
+        tmp_path,
+        _payload("2026-12-01", [{"symbol": "003037.SZ", "name": "三和管桩", "close": 4.78}]),
+    )
+    assert load_log_readonly(tmp_path)["sessions"] == []
+
+
+def test_closed_partition_archives_session(tmp_path: Path, monkeypatch):
+    """收盘管道覆盖后 quote_ts 是日线口径(当日 0 点), 这时才写账本。"""
+    _no_settle(monkeypatch)
+    midnight_ms = int(datetime.fromisoformat("2026-12-01T00:00:00").timestamp() * 1000)
+    _day_partition(tmp_path, "2026-12-01", mtime_hour=16, quote_ts_ms=midnight_ms)
+    review.attach_review(
+        None,
+        tmp_path,
+        _payload("2026-12-01", [{"symbol": "003037.SZ", "name": "三和管桩", "close": 4.78}]),
+    )
+    sessions = load_log_readonly(tmp_path)["sessions"]
+    assert len(sessions) == 1
+    assert sessions[0]["picks"][0]["symbol"] == "003037.SZ"

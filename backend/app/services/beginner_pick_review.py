@@ -727,11 +727,32 @@ def save_snapshot_if_absent(data_dir: Path, payload: dict[str, Any]) -> bool:
     return written
 
 
+def _has_live_quote_stamp(part: Path, day: date) -> bool:
+    """分区里是否还留着实时快照时刻(quote_ts 非当日 0 点)。
+
+    盘中分区由 quote_service 每几秒 flush, quote_ts 是抓取瞬间;
+    收盘管道覆盖后 quote_ts 是日线口径(当日 0 点)或空。
+    """
+    try:
+        ts = pl.read_parquet(part, columns=["quote_ts"])["quote_ts"].drop_nulls()
+    except Exception as exc:
+        logger.debug("quote_ts 读取失败 %s: %s", part, exc)
+        return False
+    if ts.is_empty():
+        return False
+    midnight = datetime.combine(day, datetime.min.time()).timestamp() * 1000
+    sample = ts.head(500).to_list()
+    live = sum(1 for v in sample if abs(float(v) - midnight) > 60_000)
+    return live > len(sample) * 0.2
+
+
 def _session_closed(data_dir: Path, as_of: Any) -> bool:
     """信号日的日K分区是否已按收盘写入(15:00 后或次日补写)。
 
     盘中分区由实时快照落盘, mtime 早于 15:00。用它定版会把盘中结论锁死,
     收盘后的正确名单反而进不来(11-25/11-27/11-30 三次事故的根因)。
+    15:00 整那一笔轮询也会写盘, 所以 mtime 过了 15 点还要看 quote_ts:
+    带实时时刻的分区仍是盘中快照(12-01 09:31 定版事故的同类)。
     """
     day = _as_date(as_of)
     if day is None:
@@ -743,7 +764,9 @@ def _session_closed(data_dir: Path, as_of: Any) -> bool:
         return False
     if written.date() > day:
         return True
-    return written.date() == day and written.hour >= 15
+    if not (written.date() == day and written.hour >= 15):
+        return False
+    return not _has_live_quote_stamp(part, day)
 
 
 def _snapshot_archived_at(data_dir: Path, as_of: Any) -> datetime | None:
@@ -855,7 +878,10 @@ def attach_review(repo: Any, data_dir: Path, payload: dict[str, Any]) -> dict[st
     """Pin the signal-day list, archive it, settle what K-line already allows."""
     payload = pin_or_restore(data_dir, payload)
     try:
-        archive_payload(payload, data_dir)
+        # 盘中不写账本: 当日日K未按收盘落盘前, 名单会跟着实时快照变,
+        # 归档等于把盘中结论锁死(12-01 09:31 空名单事故)。收盘后首次访问再归档。
+        if _session_closed(data_dir, payload.get("as_of")):
+            archive_payload(payload, data_dir)
         log = settle_log(repo, data_dir)
     except Exception:
         logger.exception("beginner pick review failed")
