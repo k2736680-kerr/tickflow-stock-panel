@@ -103,7 +103,7 @@ def compare(day: str, root: Path, db: Path) -> dict:
         out: dict[str, int] = {}
         for code in frame[col].to_list():
             out[code[:3]] = out.get(code[:3], 0) + 1
-        return dict(sorted(out.items(), key=lambda kv: -kv[1])[:8])
+        return dict(sorted(out.items(), key=lambda kv: (-kv[1], kv[0]))[:8])
 
     return {
         "day": day,
