@@ -69,6 +69,8 @@ def main() -> int:
     ap.add_argument("--force", action="store_true", help="分区不是快照也重写")
     ap.add_argument("--batch", type=int, default=100, help="每批标的数（none 档上限 100）")
     ap.add_argument("--rpm", type=int, default=60, help="每分钟批次数（none 档 60）")
+    ap.add_argument("--retry-rounds", type=int, default=2, help="限频缺票的补拉轮数")
+    ap.add_argument("--retry-rpm", type=int, default=30, help="补拉轮使用的保守 rpm")
     args = ap.parse_args()
 
     day = date.fromisoformat(args.day)
@@ -133,11 +135,31 @@ def main() -> int:
     fetched = kline_sync.sync_daily_batch(
         symbols, batch_size=args.batch, rpm=args.rpm,
         start_time=start, end_time=end, on_chunk_done=_progress)
-    if fetched.is_empty():
+
+    # free-api 60/min 硬限频会随机拒掉几批（实测 56 批里掉 3 批 ≈300 只）。
+    # 按「已拿到的 symbol」补拉，最多 args.retry_rounds 轮，避免缺票被当成"当日无数据"。
+    frames = [fetched] if fetched.height else []
+    for rnd in range(1, args.retry_rounds + 1):
+        got = set(pl.concat(frames, how="diagonal_relaxed")["symbol"].to_list()) if frames else set()
+        pending = [s for s in symbols if s not in got]
+        if not pending:
+            break
+        print(f"  补拉第 {rnd} 轮: 缺 {len(pending)} 只, rpm={args.retry_rpm}", flush=True)
+        more = kline_sync.sync_daily_batch(
+            pending, batch_size=args.batch, rpm=args.retry_rpm,
+            start_time=start, end_time=end)
+        if more.height:
+            frames.append(more)
+
+    if not frames:
         raise SystemExit("拉取为空，自愈失败（备份仍在，可重试）")
-    fetched = fetched.filter(pl.col("date") == day)
+    fetched = pl.concat(frames, how="diagonal_relaxed").unique(
+        subset=["symbol", "date"], keep="last").filter(pl.col("date") == day)
     if fetched.is_empty():
         raise SystemExit(f"拉取结果不含 {day}，自愈失败")
+
+    missing = sorted(set(symbols) - set(fetched["symbol"].to_list()))
+    print(f"未取到 {len(missing)} 只（无当日成交/停牌或仍被限频）: {missing[:10]}", flush=True)
 
     repo.append_daily(fetched)
     rows = fetched.height

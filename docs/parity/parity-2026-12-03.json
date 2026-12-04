@@ -1,0 +1,92 @@
+{
+  "tol": 1e-06,
+  "results": [
+    {
+      "day": "2026-12-03",
+      "stockdesk_rows": 5573,
+      "stockdesk_raw_rows": 5573,
+      "stockdesk_non_cn_rows": 0,
+      "stockdesk_quote_ts": null,
+      "stockdesk_partition_mtime": 1796367476.0844536,
+      "db34_rows": 5024,
+      "both": 5024,
+      "only_stockdesk": 549,
+      "only_34": 0,
+      "exact_zero": 5024,
+      "diff_count": 0,
+      "exact_ratio_of_both": 1.0,
+      "max_abs_diff": 0.0,
+      "mean_abs_pct": 0.0,
+      "only_stockdesk_prefix": {
+        "920": 357,
+        "002": 52,
+        "600": 42,
+        "300": 38,
+        "603": 21,
+        "000": 20,
+        "688": 12,
+        "301": 2
+      },
+      "only_34_prefix": {},
+      "diff_top": []
+    },
+    {
+      "day": "2026-12-02",
+      "stockdesk_rows": 5573,
+      "stockdesk_raw_rows": 5573,
+      "stockdesk_non_cn_rows": 0,
+      "stockdesk_quote_ts": null,
+      "stockdesk_partition_mtime": 1796365974.181272,
+      "db34_rows": 5025,
+      "both": 5025,
+      "only_stockdesk": 548,
+      "only_34": 0,
+      "exact_zero": 5025,
+      "diff_count": 0,
+      "exact_ratio_of_both": 1.0,
+      "max_abs_diff": 0.0,
+      "mean_abs_pct": 0.0,
+      "only_stockdesk_prefix": {
+        "920": 357,
+        "002": 52,
+        "600": 42,
+        "300": 38,
+        "603": 21,
+        "000": 19,
+        "688": 12,
+        "301": 2
+      },
+      "only_34_prefix": {},
+      "diff_top": []
+    },
+    {
+      "day": "2026-12-01",
+      "stockdesk_rows": 5580,
+      "stockdesk_raw_rows": 5580,
+      "stockdesk_non_cn_rows": 0,
+      "stockdesk_quote_ts": 1796054400000,
+      "stockdesk_partition_mtime": 1796179395.0939848,
+      "db34_rows": 5024,
+      "both": 5024,
+      "only_stockdesk": 556,
+      "only_34": 0,
+      "exact_zero": 5024,
+      "diff_count": 0,
+      "exact_ratio_of_both": 1.0,
+      "max_abs_diff": 0.0,
+      "mean_abs_pct": 0.0,
+      "only_stockdesk_prefix": {
+        "920": 357,
+        "002": 53,
+        "600": 43,
+        "300": 39,
+        "603": 22,
+        "000": 20,
+        "688": 15,
+        "301": 2
+      },
+      "only_34_prefix": {},
+      "diff_top": []
+    }
+  ]
+}
