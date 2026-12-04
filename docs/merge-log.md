@@ -5,7 +5,8 @@
 | 日期 | 阶段 | 类型 | 文件 | 改动 | 原因 | 回滚点 |
 |---|---|---|---|---|---|---|
 | 2026-12-03 | P0 | 基线 | — | 由 tickflow 复制出 stockdesk，挂 upstream，四仓 tag `pre-merge-20261203` | 建立可回滚基线 | 删除 stockdesk |
-| 2026-12-04 | P1 | L3 | `app/market_time.py`、`app/services/kline_sync.py`、`app/tickflow/repository.py` | 新增 `is_close_final()`（15:05 定稿）；`sync_daily_by_quotes` 未定稿直接 return 0；`flush_live_daily_asset` 拒绝盘中写当日分区。净增约 20 行，无重构 | 2026-12-02 分区被 10:43 快照整分区覆写（close=last_price），污染收盘价与均线；34 的 `refresh.py::drop_unclosed_today` 有同款护栏 | `git revert f6ca05e`；或回 `pre-merge-20261203` / 基线 `b7a80a9` |
+| 2026-12-04 | P1 | L3 | `app/market_time.py`、`app/services/kline_sync.py`、`app/tickflow/repository.py` | 新增 `is_close_final()`（15:05 定稿）；`sync_daily_by_quotes` 未定稿直接 return 0；`flush_live_daily_asset` 拒绝盘中写当日分区。净增约 20 行，无重构 | 2026-12-02 分区被 10:43 快照整分区覆写（close=last_price），污染收盘价与均线，进而污染推荐与复盘 | `git revert f6ca05e`；或回 `pre-merge-20261203` / 基线 `b7a80a9` |
+| 2026-12-04 | P1 | L3 | `app/tickflow/repository.py::merge_live_daily_asset` | 与 flush 同一条 15:05 护栏：当日分区未定稿拒绝 merge 写入（+2 条单测） | 自选实时刷新（`quote_service` L907/916/923）会把 last_price 以 merge 方式写进当日 kline_daily，是 flush 之外的旁路 | `git revert <此 commit>` |
 
 ## 口径对照
 

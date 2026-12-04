@@ -112,6 +112,28 @@ def test_flush_live_daily_historical_partition_not_blocked(tmp_path, monkeypatch
     assert (tmp_path / "kline_daily" / "date=2026-12-02" / "part.parquet").exists()
 
 
+def test_merge_live_daily_blocks_today_before_close(tmp_path, monkeypatch):
+    """自选实时 merge 旁路 (quote_service L907/916/923) 同样被拒。"""
+    monkeypatch.setattr(repo_mod, "cn_today", lambda: date(2026, 12, 2))
+    monkeypatch.setattr(repo_mod, "is_close_final", lambda: False)
+    repo = _bare_repo(tmp_path)
+
+    repo.merge_live_daily_asset("stock", _daily_df(date(2026, 12, 2)))
+
+    assert not (tmp_path / "kline_daily" / "date=2026-12-02" / "part.parquet").exists()
+
+
+def test_merge_live_daily_allows_today_after_close(tmp_path, monkeypatch):
+    monkeypatch.setattr(repo_mod, "cn_today", lambda: date(2026, 12, 2))
+    monkeypatch.setattr(repo_mod, "is_close_final", lambda: True)
+    repo = _bare_repo(tmp_path)
+
+    repo.merge_live_daily_asset("stock", _daily_df(date(2026, 12, 2)))
+
+    out = tmp_path / "kline_daily" / "date=2026-12-02" / "part.parquet"
+    assert out.exists() and pl.read_parquet(out).height == 1
+
+
 def test_is_close_final_boundary():
     """15:04:59 未定稿, 15:05 定稿 (北京时间)。"""
     from datetime import datetime

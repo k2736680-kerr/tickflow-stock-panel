@@ -2373,6 +2373,11 @@ class KlineRepository:
         base = self.store.data_dir / table
         dt = df["date"][0]
         ds = dt.isoformat() if hasattr(dt, "isoformat") else str(dt)
+        # 与 flush_live_daily_asset 同一条护栏: 自选实时 merge 也不得在 15:05 前写当日分区,
+        # 否则少量自选票的快照会混进收盘价 (实时展示走 quotes/enriched, 不依赖这里)。
+        if ds == cn_today().isoformat() and not is_close_final():
+            logger.info("merge_live_daily_asset skipped: 当日分区未到收盘定稿(%s %s)", table, ds)
+            return
         out = base / f"date={ds}" / "part.parquet"
         out.parent.mkdir(parents=True, exist_ok=True)
         with self._write_lock:

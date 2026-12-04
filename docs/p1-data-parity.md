@@ -115,3 +115,15 @@
 | 盘中护栏实测 | 2026-12-04 14:33 调 `sync_daily_by_quotes`：返回 0，日志 `skipped: 未到收盘定稿时刻(15:05)`，未创建 `date=2026-12-04` 分区 |
 
 **残留风险**：12-03 仍无分区（本机未跑盘后同步）；12-04 当日数据要等 15:05 后由盘后管道生成。enriched 的复权依赖 `adj_factor/all.parquet` 当前值，若后续补拉除权因子需重算受影响标的。
+
+## 十一、写「当日 K」的路径审计（2026-12-04）
+
+| 写入路径 | 代码位置 | 盘中会写当日？ | 状态 |
+|---|---|---|---|
+| `flush_live_daily` / `flush_live_daily_asset` | `repository.py:2468/2478` | 会（全市场实时轮询，每轮覆写） | **已堵**（15:05 护栏，commit f6ca05e） |
+| `merge_live_daily_asset` | `repository.py:2362`，调用方 `quote_service.py:907/916/923` | 会（自选实时刷新，merge 进当日分区） | **已堵**（同一护栏，本轮补） |
+| `append_daily` → `_write_daily_partition` | `repository.py:2165/2326`，调用方 `daily_pipeline`、`kline_sync` 批量、自愈工具 | 否（盘后管道 / 批量补数 / 手动自愈） | 未加护栏。边界：15:00–15:05 的启动补跑会拉到当日 K，该时点数据源已是收盘价，风险低 |
+| 手动修复接口 | `api/kline.py` 的 repair / extend | 仅手动触发 | 未加护栏，需人工避开盘中操作 |
+| 实时 enriched | `quote_service._flush_live_enriched` | 会 | 设计如此：仅用于盘中展示，盘后用 kline_daily 重算覆盖 |
+
+结论：两条**会自动跑**的盘中写入路径都已关闸；剩余两条要么是盘后/手动，要么只影响展示层。
