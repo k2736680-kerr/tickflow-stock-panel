@@ -15,7 +15,7 @@ import polars as pl
 
 from app.data_providers.base import AssetType
 from app.indicators.pipeline import filter_halt_days
-from app.market_time import CN_TZ, cn_now, cn_today
+from app.market_time import CN_TZ, cn_now, cn_today, is_close_final
 from app.services import preferences
 from app.tickflow.capabilities import Cap, CapabilitySet
 from app.tickflow.client import get_client
@@ -264,6 +264,12 @@ def sync_daily_by_quotes(repo: KlineRepository) -> int:
     from datetime import date as _date
 
     from app.tickflow.client import get_client
+
+    # 盘中快照不是收盘价: 15:05 前不落当日日 K, 交由盘后管道用历史日 K 定稿。
+    # (34 的 datasource/refresh.py::drop_unclosed_today 同款护栏)
+    if not is_close_final():
+        logger.info("sync_daily_by_quotes skipped: 未到收盘定稿时刻(15:05)")
+        return 0
 
     tf = get_client()
     try:

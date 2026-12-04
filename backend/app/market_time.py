@@ -28,6 +28,25 @@ def cn_today() -> date:
     return datetime.now(CN_TZ).date()
 
 
+# 收盘定稿时刻: 15:00 收盘 + 5 分钟缓冲(与 daily_pipeline 的盘后窗口起点一致)。
+# 15:00 整仍在集合竞价撮合, 15:00-15:05 的 quote 仍可能是快照。
+CLOSE_FINAL_TIME = dt_time(15, 5)
+
+
+def is_close_final(now: datetime | None = None) -> bool:
+    """当日日 K 是否已收盘定稿(北京时间 15:05 之后)。
+
+    盘中 quotes 的 last_price 是快照而不是收盘价, 写进日 K 会污染收盘价、
+    均线与次日策略; 免费/实时通道在盘中都会给这种快照。
+    """
+    now = now or cn_now()
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=CN_TZ)
+    else:
+        now = now.astimezone(CN_TZ)
+    return now.time() >= CLOSE_FINAL_TIME
+
+
 def trading_minutes_elapsed_from_dt(dt: datetime) -> float:
     """根据北京时间 datetime 计算当日已交易分钟数。
 

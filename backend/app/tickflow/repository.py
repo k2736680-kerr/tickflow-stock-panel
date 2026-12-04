@@ -32,7 +32,7 @@ from app.enriched_generation import (
     bump_enriched_generation,
     get_enriched_generation,
 )
-from app.market_time import cn_today
+from app.market_time import cn_today, is_close_final
 from app.parquet import scan_enriched_parquet
 
 logger = logging.getLogger(__name__)
@@ -2485,6 +2485,11 @@ class KlineRepository:
         base = self.store.data_dir / table
         dt = df["date"][0]
         ds = dt.isoformat() if hasattr(dt, "isoformat") else str(dt)
+        # 盘中快照护栏: 当日分区只允许收盘定稿(15:05)后覆写。
+        # 实时轮询在此前只更新 enriched 内存/分区, 不碰日 K, 避免 last_price 半根线污染。
+        if ds == cn_today().isoformat() and not is_close_final():
+            logger.info("flush_live_daily_asset skipped: 当日分区未到收盘定稿(%s %s)", table, ds)
+            return
         out = base / f"date={ds}" / "part.parquet"
         out.parent.mkdir(parents=True, exist_ok=True)
         with self._write_lock:

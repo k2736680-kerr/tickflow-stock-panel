@@ -5,6 +5,7 @@
 | 日期 | 阶段 | 类型 | 文件 | 改动 | 原因 | 回滚点 |
 |---|---|---|---|---|---|---|
 | 2026-12-03 | P0 | 基线 | — | 由 tickflow 复制出 stockdesk，挂 upstream，四仓 tag `pre-merge-20261203` | 建立可回滚基线 | 删除 stockdesk |
+| 2026-12-04 | P1 | L3 | `app/market_time.py`、`app/services/kline_sync.py`、`app/tickflow/repository.py` | 新增 `is_close_final()`（15:05 定稿）；`sync_daily_by_quotes` 未定稿直接 return 0；`flush_live_daily_asset` 拒绝盘中写当日分区。净增约 20 行，无重构 | 2026-12-02 分区被 10:43 快照整分区覆写（close=last_price），污染收盘价与均线；34 的 `refresh.py::drop_unclosed_today` 有同款护栏 | `git revert <本 commit>`；或回 `pre-merge-20261203` / 基线 `b7a80a9` |
 
 ## 口径对照
 
@@ -13,9 +14,18 @@
 | 2026-12-04 | 不复权收盘价（2025-11-03 / 11-04 / 2026-06-30 / 2026-12-01） | 34 `tsys_data.db#daily` | 交集 4,935 / 4,934 / 4,985 / 5,024 全部零误差，max 0.0 | 口径一致，通过 |
 | 2026-12-04 | 不复权收盘价（2026-12-02） | 同上 | 零误差 251/4,099（6.1%） | **不通过**：该分区为 10:43 盘中快照，非收盘价 |
 
-## 待实施 L3（已评审建议，未改代码）
+## 待实施 L3
 
-| 位置 | 建议 | 原因 |
+（无。2026-12-04 的两条护栏已实施，见上表。）
+
+## 已实施 L3 说明（2026-12-04）
+
+| 位置 | 实际改动 | 语义 |
 |---|---|---|
-| `backend/app/services/kline_sync.py::sync_daily_by_quotes` | 15:05 前拒绝写当日日 K | 12-02 快照污染；34 的 `refresh.py::drop_unclosed_today` 已有同款护栏 |
-| `backend/app/tickflow/repository.py::flush_live_daily` | 收盘前拒绝覆写当日分区 | 防止其他调用方绕过 |
+| `backend/app/market_time.py` | `CLOSE_FINAL_TIME = 15:05` + `is_close_final(now=None)` | 北京时间 ≥15:05 视为当日定稿；naive datetime 按北京时间解释 |
+| `backend/app/services/kline_sync.py::sync_daily_by_quotes` | 入口判定，未定稿 `return 0`，不调行情接口 | 盘中不再产生当日快照分区 |
+| `backend/app/tickflow/repository.py::flush_live_daily_asset` | `ds == cn_today()` 且未定稿 → 直接 return | 兜住 `quote_service` 等其它调用方；历史分区补数不受影响 |
+| `backend/tests/test_close_final_guard.py` | 6 条用例 | 10:43 不落盘 / 15:05 后可写 / 历史分区不受限 / 边界 15:04:59 |
+
+回滚方式：`git revert <commit 2>`。护栏只影响「当日分区何时可写」，不改变任何价格计算与数据源选择。
+
