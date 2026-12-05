@@ -737,7 +737,22 @@ def select_e1_snipers(
 
 
 def _load_e1_history(repo: Any) -> tuple[pl.DataFrame, date | None]:
-    """E1 回撤/成交额分位必须用日 K 分区，口径与本机回放一致。"""
+    """E1 回撤/成交额分位必须用日 K 分区，口径与本机回放一致。
+
+    价格口径 = 原始日 K（不复权实价）：E1 的 dd60 / 20 日动量 / 价格过滤都是
+    「同一只票跨多日比价」，enriched 里存的是前复权价，adj_factor 口径不对时
+    相邻交易日尺度会漂移（同一只票两天差一倍），会把深跌票算成没跌。所以优先
+    读 kline_daily，enriched 只在没有原始分区时兜底。
+    """
+    daily_fn = getattr(repo, "peek_recent_daily", None)
+    if daily_fn is not None:
+        try:
+            hist, peeked = daily_fn(E1_LOOKBACK_DATES)
+        except Exception as exc:
+            logger.warning("原始日 K 分区读取失败: %s", exc)
+            hist, peeked = pl.DataFrame(), None
+        if hist is not None and not hist.is_empty():
+            return hist, peeked
     peek_fn = getattr(repo, "peek_recent_ohlc", None)
     if peek_fn is not None:
         try:

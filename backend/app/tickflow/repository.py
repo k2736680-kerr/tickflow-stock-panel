@@ -33,7 +33,7 @@ from app.enriched_generation import (
     get_enriched_generation,
 )
 from app.market_time import cn_today, is_close_final
-from app.parquet import scan_enriched_parquet
+from app.parquet import scan_daily_parquet, scan_enriched_parquet
 
 logger = logging.getLogger(__name__)
 
@@ -385,6 +385,7 @@ class KlineRepository:
         self._on_refresh_done: Callable[[], None] | None = None
 
         # parquet glob 路径
+        self._daily_glob = str(store.data_dir / "kline_daily" / "**" / "*.parquet")
         self._enriched_glob = str(store.data_dir / "kline_daily_enriched" / "**" / "*.parquet")
         self._index_enriched_glob = str(store.data_dir / "kline_index_enriched" / "**" / "*.parquet")
         self._etf_enriched_glob = str(store.data_dir / "kline_etf_enriched" / "**" / "*.parquet")
@@ -1318,6 +1319,72 @@ class KlineRepository:
             return pl.DataFrame(), None
         df = pl.concat(frames, how="diagonal_relaxed") if len(frames) > 1 else frames[0]
         return df, use[-1]
+
+    def peek_recent_daily(self, n_dates: int = 2) -> tuple[pl.DataFrame, date | None]:
+        """读最近 N 个交易日**原始日 K**分区（不复权实价）。
+
+        E1 选股与纸面复盘的价格口径是不复权实价（与 34 对拍零误差的那套）。
+        enriched 存的是前复权价，且依赖 adj_factor：当前 adj_factor 每天给的是
+        「累计因子水平」而不是「事件比值」，被 _apply_adj_factor 当比值 cum_prod 后
+        跨日尺度会漂移（同一只票相邻两天能差一倍），dd60 / 20 日动量 / 次日开盘
+        这类多日价格窗口不能拿它算。所以这里单独提供原始日 K 读取入口。
+        """
+        base = self.store.data_dir / "kline_daily"
+        if not base.exists():
+            return pl.DataFrame(), None
+        dates: list[date] = []
+        try:
+            import os
+
+            for name in os.listdir(base):
+                if not name.startswith("date="):
+                    continue
+                try:
+                    dates.append(date.fromisoformat(name[5:]))
+                except ValueError:
+                    continue
+        except OSError:
+            return pl.DataFrame(), None
+        if not dates:
+            return pl.DataFrame(), None
+        dates.sort()
+        use = dates[-max(1, int(n_dates)):]
+        frames: list[pl.DataFrame] = []
+        for day in use:
+            path = base / f"date={day.isoformat()}" / "part.parquet"
+            if not path.exists():
+                continue
+            try:
+                frames.append(pl.read_parquet(path))
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("peek_recent_daily skip %s: %s", path, exc)
+        if not frames:
+            return pl.DataFrame(), None
+        df = pl.concat(frames, how="diagonal_relaxed") if len(frames) > 1 else frames[0]
+        return df, use[-1]
+
+    def get_raw_daily_batch(
+        self,
+        symbols: list[str],
+        start: date,
+        end: date,
+        columns: list[str] | None = None,
+    ) -> pl.DataFrame:
+        """批量读原始日 K（不复权），给纸面复盘的成交价/止盈判定用。"""
+        try:
+            lf = scan_daily_parquet(self._daily_glob).filter(
+                (pl.col("symbol").is_in(symbols))
+                & (pl.col("date") >= start)
+                & (pl.col("date") <= end)
+            ).sort(["symbol", "date"])
+            if columns:
+                schema_names = lf.collect_schema().names()
+                existing = [c for c in columns if c in schema_names]
+                lf = lf.select(existing)
+            return lf.collect()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("原始日K批量查询失败: %s", exc)
+            return pl.DataFrame()
 
     def peek_latest_ohlc(self) -> tuple[pl.DataFrame, date | None]:
         """最新交易日 OHLC + 相对昨收涨跌幅。预热期间自选页用这个显示价格。"""

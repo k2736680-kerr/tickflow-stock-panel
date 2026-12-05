@@ -385,7 +385,10 @@ def settle_log(repo: Any, data_dir: Path) -> dict[str, Any]:
         bars = pl.DataFrame()
         if symbols and min_as_of is not None:
             try:
-                bars = repo.get_daily_batch(
+                # 复盘必须用不复权实价：信号价是不复权收盘，成交要用同日原始开盘/最高，
+                # enriched 的前复权价会在除权因子口径不对时把 gap / +5% 判定算歪。
+                batch_fn = getattr(repo, "get_raw_daily_batch", None) or repo.get_daily_batch
+                bars = batch_fn(
                     symbols,
                     min_as_of + timedelta(days=1),
                     latest + timedelta(days=1),
