@@ -4,6 +4,7 @@
 
 > 盘后管道已自动挂这一步（`daily_pipeline._e1_step` → `app/services/e1_daily_loop.py`），
 > 正常情况下不用手敲命令。自动挂接的时机、结果字段与失败可见性见 [e1-auto.md](e1-auto.md)。
+> 盘中「该不该买、持仓还差多少」看 [e1-watch.md](e1-watch.md)（只读提醒，不改账本）。
 
 ```
 # 每个交易日 15:05 之后（盘后管道把当日 kline_daily / enriched 落完之后）跑一次
