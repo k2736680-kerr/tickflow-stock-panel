@@ -57,6 +57,7 @@
 | 2026-12-05 | 盘后 E1 挂接：「未定稿」路径 | 单测 `test_pre_close_skips_without_calling_picks` | `is_close_final=False` 时 `status=skipped`、reason 含 15:05、`build_beginner_picks` 零调用、`user_data/tickflow.db` 未创建 | 盘中/未过 15:05 不可能写账本 |
 | 2026-12-05 | 盘后 E1 挂接：定稿 + 幂等 | 单测 `test_final_day_writes_and_is_idempotent` + 真实账本冒烟 | 单测：两次 `run_and_review` 后 `beginner_sessions` 只有 1 行、picks 仍 `002888.SZ@14.95`；真账本跑一次 `status=written`、19 行→19 行、12-04 payload 逐字段一致 | 12-04 定版不会被新 job 改写 |
 | 2026-12-05 | 盘后 E1 挂接：管道可见性 | 单测 `test_run_now_exposes_e1_status` | `run_now` 结果含 `e1_daily` 字段（status/reason/review），失败不打成管道失败但结果与 ERROR 日志可见 | 不用翻日志也能知道今天有没有记账 |
+| 2026-12-05 | P2 | L2 | 新增 `scripts/backend_headless.ps1`、`scripts/install-autostart.ps1`、`docs/daemon.md` | 后台常驻入口（无窗口 uvicorn，日志落 `data\logs`）+ 登录自启（HKCU Run，`-Status`/`-Uninstall`）+ 启停/自动链路说明；不动后端代码、不加定时任务 | 只有后端进程活着 APScheduler 才会在 15:30 跑管道；之前只能靠双击 `启动.bat` 且窗口不能关，实际经常没跑 | 删除 Run 项+两个脚本即回，不碰数据 |
 
 ## 待实施 L3
 
