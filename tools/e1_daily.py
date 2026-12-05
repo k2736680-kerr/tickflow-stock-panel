@@ -16,50 +16,16 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from datetime import date, datetime
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "backend"))
 
-from app.market_time import CN_TZ, is_close_final  # noqa: E402
 from app.tickflow.repository import DataStore, KlineRepository  # noqa: E402
 
 
 def _repo(data_dir: Path) -> KlineRepository:
     return KlineRepository(DataStore(data_dir))
-
-
-def _partitions(base: Path) -> list[date]:
-    out: list[date] = []
-    if not base.exists():
-        return out
-    for name in base.glob("date=*"):
-        try:
-            out.append(date.fromisoformat(name.name[5:]))
-        except ValueError:
-            continue
-    return sorted(out)
-
-
-def _latest_final_day(data_dir: Path) -> date:
-    kline = _partitions(data_dir / "kline_daily")
-    enriched = _partitions(data_dir / "kline_daily_enriched")
-    if not kline:
-        raise SystemExit("kline_daily 无任何分区，先跑盘后管道")
-    if not enriched:
-        raise SystemExit("kline_daily_enriched 无分区，先跑 indicators 管道")
-    return kline[-1], enriched[-1]
-
-
-def _check_final(day: date) -> None:
-    now = datetime.now(CN_TZ)
-    if day > now.date():
-        raise SystemExit(f"{day} 是未来日期，拒绝")
-    if day == now.date() and not is_close_final(now):
-        raise SystemExit(
-            f"{day} 是今日且未到 15:05，当日 K 未定稿，拒绝出推荐"
-        )
 
 
 def _fmt_pct(value) -> str:
@@ -99,26 +65,18 @@ def _print_session(session: dict) -> None:
 
 def cmd_run(args) -> int:
     data_dir = Path(args.data_dir)
-    latest, latest_enriched = _latest_final_day(data_dir)
-    target = date.fromisoformat(args.as_of) if args.as_of else latest
-    _check_final(target)
-    if target != latest:
-        raise SystemExit(
-            f"指定日 {target} 不是最新定稿日（最新 {latest}）；补历史请用回放工具，不在此造数"
-        )
-    if latest_enriched != latest:
-        raise SystemExit(
-            f"enriched 最新 {latest_enriched} 落后于日 K {latest}，先跑 run_pipeline(new_dates_only=True)"
-        )
-
     repo = _repo(data_dir)
-    from app.services.beginner_picks import build_beginner_picks
-    from app.services.beginner_pick_review import attach_review, load_log_readonly
+    from app.services import e1_daily_loop
 
-    payload = build_beginner_picks(repo, data_dir)
-    if str(payload.get("as_of")) != target.isoformat():
-        raise SystemExit(f"推荐 as_of={payload.get('as_of')} 与目标 {target} 不一致，中止（疑似混用旧分区）")
+    try:
+        payload = e1_daily_loop.run_once(
+            repo, data_dir, as_of=args.as_of, rebuild=args.rebuild, dry_run=args.dry_run,
+        )
+    except e1_daily_loop.E1NotReady as exc:
+        raise SystemExit(str(exc)) from exc
+    from app.services.beginner_pick_review import load_log_readonly
 
+    target = payload.get("as_of")
     print(f"定稿日 {target}：信号价=当日收盘（15:05 后定稿分区）")
     print(f"规则：次日开盘买（涨超 {payload.get('open_gap_skip')} 不追）、买入当天不可卖、"
           f"下一交易日起挂 +{payload.get('take_profit')}，否则最多 {payload.get('hold_trading_days')} 个交易日")
@@ -135,16 +93,10 @@ def cmd_run(args) -> int:
         return 0
 
     if args.rebuild:
-        # 定稿数据事后被纠正（例如价格口径修好）时，重定版当日快照；
-        # 正常日更不要带这个开关，避免把已定版结论反复覆盖。
-        from app.services.beginner_pick_review import overwrite_snapshot
-
-        overwrite_snapshot(data_dir, payload)
         print("已按当前定稿数据重定版当日快照（--rebuild）")
 
-    attach_review(repo, data_dir, payload)
     log = load_log_readonly(data_dir)
-    session = next((s for s in log.get("sessions") or [] if s.get("as_of") == target.isoformat()), None)
+    session = next((s for s in log.get("sessions") or [] if s.get("as_of") == target), None)
     if session is None:
         raise SystemExit("账本写入后未找到该 as_of 的 session，写入失败")
     _print_session(session)
@@ -173,9 +125,10 @@ def _review_state(pick: dict) -> str:
 def cmd_review(args) -> int:
     data_dir = Path(args.data_dir)
     repo = _repo(data_dir)
-    from app.services.beginner_pick_review import settle_log, summarize
+    from app.services import e1_daily_loop
+    from app.services.beginner_pick_review import summarize
 
-    log = settle_log(repo, data_dir)
+    log = e1_daily_loop.review_log(repo, data_dir)
     sessions = [s for s in log.get("sessions") or [] if isinstance(s, dict)]
     sessions.sort(key=lambda s: str(s.get("as_of") or ""), reverse=True)
     if args.as_of:

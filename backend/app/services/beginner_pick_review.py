@@ -907,13 +907,11 @@ def attach_review(repo: Any, data_dir: Path, payload: dict[str, Any]) -> dict[st
     return payload
 
 
-def refresh_after_pipeline(repo: Any) -> None:
-    """Run after daily K catch-up so reviews update even if the 今日 page is closed."""
-    try:
-        from app.services.beginner_picks import build_beginner_picks
+def refresh_after_pipeline(repo: Any) -> dict[str, Any]:
+    """盘后收尾：走 e1_daily_loop 的定稿校验 + 记账 + 结算，结果可回传。
 
-        data_dir = Path(repo.store.data_dir)
-        payload = build_beginner_picks(repo, data_dir)
-        attach_review(repo, data_dir, payload)
-    except Exception:
-        logger.exception("beginner pick review after pipeline failed")
+    保留此入口是为了兼容旧调用方；逻辑只在 e1_daily_loop 一处，避免两套校验。
+    """
+    from app.services.e1_daily_loop import run_and_review
+
+    return run_and_review(repo)

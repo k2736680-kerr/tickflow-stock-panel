@@ -719,6 +719,13 @@ def run_now(
     emit("refresh_views", 95, "刷新 DuckDB 视图…")
     _refresh_views(repo)
 
+    # Step 3.5: E1 定稿推荐 + 到期复盘（炒股闭环：每天自动记账、自动结算）
+    #   前置条件由 e1_daily_loop 自己校验：as_of=最新定稿日、enriched 不落后、
+    #   今日未过 15:05 拒绝。不满足只记 skipped 原因，不写账本、不中断管道。
+    #   本次管道若有阶段软失败（数据可能陈旧），E1 直接跳过 —— 宁可不记账，
+    #   也不拿可疑的日 K / 指数闸门去定版当天名单。
+    e1_result = _e1_step(repo, emit, blocked_reason="; ".join(stage_errors) or None)
+
     emit("done", 100, "完成")
     _invalidate(None)  # 兜底:全清
 
@@ -738,6 +745,7 @@ def run_now(
         "lagging_symbols": len(lagging_symbols),
         "integrity_repair_from": repair_start.isoformat() if repair_start else None,
         "integrity_issues": len(integrity_issues),
+        "e1_daily": e1_result,
         "skipped_stages": skipped,
         "stage_errors": stage_errors,
     }
@@ -747,13 +755,51 @@ def run_now(
     if stage_errors:
         raise PipelineStageError(stage_errors)
 
-    try:
-        from app.services.beginner_pick_review import refresh_after_pipeline
+    return result
 
-        refresh_after_pipeline(repo)
-    except Exception as e:  # noqa: BLE001
-        logger.warning("beginner pick review after pipeline failed (soft): %s", e)
 
+def _e1_step(repo: KlineRepository, emit: ProgressCb,
+             blocked_reason: str | None = None) -> dict:
+    """盘后管道里的 E1 步骤：定稿推荐记账 + 到期复盘。
+
+    策略/结算逻辑全在 beginner_picks / beginner_pick_review，这里只做进度与
+    结果归集；E1 自身失败不伪造成「管道失败」（数据本身已就绪），但结果里
+    status=failed + reason 会随任务结果一起落库，日志同时打 ERROR。
+
+    blocked_reason 非空 = 本次管道有阶段软失败（日K/指数可能陈旧），
+    E1 一律跳过，不拿可疑数据定版当天名单。
+    """
+    from app.services import e1_daily_loop
+
+    emit("e1_daily", 96, "E1 定稿推荐 + 到期复盘…")
+    if blocked_reason:
+        reason = f"本次管道阶段失败，跳过 E1：{blocked_reason}"
+        logger.warning("e1_daily skipped: %s", reason)
+        emit("e1_daily", 97, f"E1 跳过：{reason}")
+        return {
+            "status": "skipped", "as_of": None, "verdict": None,
+            "pick_count": 0, "picks": [], "reason": reason, "review": None,
+        }
+    result = e1_daily_loop.run_and_review(repo)
+    status = result.get("status")
+    if status == "written":
+        msg = (
+            f"E1 已记账 as_of={result.get('as_of')} verdict={result.get('verdict')} "
+            f"名单 {result.get('pick_count')} 只"
+        )
+    elif status == "skipped":
+        msg = f"E1 跳过：{result.get('reason')}"
+    else:
+        msg = f"E1 失败：{result.get('reason')}"
+        logger.error("e1_daily step failed: %s", result.get("reason"))
+    review = result.get("review") or {}
+    if review.get("stats"):
+        stats = review["stats"]
+        msg += (
+            f"｜复盘：已结算且有名单 {stats.get('days_settled')} 天 / "
+            f"结算票 {stats.get('picks_settled')} 张"
+        )
+    emit("e1_daily", 97, msg)
     return result
 
 

@@ -15,6 +15,8 @@
 | 2026-12-05 | P1 | L3 | `app/services/beginner_pick_review.py::settle_log` | 结算取价改用 `repository.get_raw_daily_batch`（原始日 K），不再用 enriched 前复权价；结算规则（T+1 开盘、1.5% 不追、+5%/20 日）未改 | 信号价是不复权收盘，成交却用复权价，gap 与 +5% 判定算歪：11-25 001366.SZ 修前 buy_open 8.58（假 -12% gap）→ 修后 9.82（真实 +0.3%）；11-04 603900.SH 修前「假成交」→ 修后高开 +1.87% 超限、`未成交` | 同上 |
 | 2026-12-05 | P1 | L2 | `app/tickflow/repository.py` | 新增 `peek_recent_daily()` / `get_raw_daily_batch()`（读 `kline_daily`，`scan_daily_parquet` 容忍混签名分区）与 `_daily_glob`；不改任何现有方法行为 | 给 E1 / 复盘提供不复权实价读取入口，避免它们为了取价去读 enriched | 纯新增方法，revert 即恢复 |
 | 2026-12-05 | P1 | L3 | `app/indicators/pipeline.py::_factor_shape` / `_apply_adj_factor`、`backend/tests/test_adj_factor.py` | 复权前先判因子形态（`ratio` / `level` / `invalid`）：`ratio` 保留 `cumprod`；`level` 改 `raw × level(t)/level(最新)` 不累乘；`invalid` 原样返回不复权并 warning。7 条单测 | `adj_factor` 是每天漂移的水平值，被当事件比值 `cum_prod`，复权价跨日塌缩（11-19 enriched 收盘仅为实价 1.7%） | `git revert <此 commit>`；E1/复盘不读 enriched，回滚只影响图表价 |
+| 2026-12-05 | P1 | L3 | `app/jobs/daily_pipeline.py::run_now`（新增 `_e1_step`）、`app/services/beginner_pick_review.py::refresh_after_pipeline` | 盘后管道在日 K/enriched/指数/视图全部完成之后追一步 E1（`run_now` 结果新增 `e1_daily`）；原 `refresh_after_pipeline` 的 build+attach 逻辑收拢到新模块并改为委托，删除管道尾部静默 try/except 调用 | E1 之前只是被 `refresh_after_pipeline` 顺手跑一次：无定稿校验（as_of 可能取错日）、异常被 `logger.exception` 吞掉、管道结果里看不到成功/跳过/失败 | `git revert <此 commit>`；E1 只是账本写入，回滚不影响行情数据 |
+| 2026-12-05 | P1 | L2 | 新增 `app/services/e1_daily_loop.py`；`tools/e1_daily.py` 改为薄壳 | 四道门（最新定稿日 / 未来日 / 今日 15:05 / enriched 不落后）+ 推荐 + 记账 + 复盘集中一处，CLI 与管道共用 `run_once / review_log / run_and_review`；返回 `status=written|skipped|failed + reason`，不抛异常 | 同一套校验被 CLI 和管道各写一遍迟早漂移；任务结果需要机器可读的 E1 状态 | 纯新增 + CLI 调用方式变化，revert 即回旧 CLI |
 | 2026-12-05 | P1 | L2 | `app/services/beginner_pick_review.py::summarize` | `empty_days` 由只认 `pick_mode == "e1_skip_regime"` 改为「`e1_empty` / `verdict == no_candidates` / 无名单」三者任一；结算规则不改 | 实际空仓日账本记的是 `e1_empty`，复盘汇总一直显示「空仓日 0」（真实 8 天），会把分母讲错 | 单行表达式，revert 即回 |
 | 2026-12-05 | P1 | 数据（enriched 重算） | 新增 `tools/parity/recompute_enriched_days.py`；重写 `kline_daily_enriched` 11-02~12-01 共 21 个分区 | 只重写 enriched 分区（旧分区备份到 `stockdesk-backup/enriched-dirty/<date>/`），保留混排分区里的港美行、只替换 A 股行；21 天 A 股 `max\|enr-raw\|=0` | 复原被因子口径带歪的 enriched 价格（11-04~12-01 收盘中位由实价 0.0~0.72 倍回到 1.0） | 分区备份可回灌，代码 revert 即回旧行为 |
 
@@ -50,6 +52,10 @@
 | 2026-12-05 | 抽样连续性（000001.SZ / 600519.SH / 002888.SZ，11-19 / 11-30 / 12-01 / 12-04） | 手工日收益 | enriched 与 raw 逐个相等（000001：+1.50% / −0.49% / +0.25%），无事件倍跳 | 修复后无残留跳变 |
 | 2026-12-05 | 重算后 12-04 E1 只读复跑（`run --dry-run`，不写账本） | 定版账本 12-04 行 | dd60 702、amt_q 159、量比 9、名单 1 只 002888.SZ 信号价 14.95，与账本完全一致 | 重算未触碰 E1 阈值/闸门/取价 |
 | 2026-12-05 | 复盘可复现（001366.SZ 11-25、603813.SH 11-17） | 原始日 K 手算 | 001366：信号 9.79 / 次开 9.82 / 阈值 10.311 / 12-01 高 10.55 → 命中；603813：信号价账本 22.02（现行分区 21.96）/ 次开 21.66 / 阈值 22.743 / 11-19 高 22.9 → 命中 | 复盘结论可用；账本与事后修订分区的 0.27% 差已记档 |
+
+| 2026-12-05 | 盘后 E1 挂接：「未定稿」路径 | 单测 `test_pre_close_skips_without_calling_picks` | `is_close_final=False` 时 `status=skipped`、reason 含 15:05、`build_beginner_picks` 零调用、`user_data/tickflow.db` 未创建 | 盘中/未过 15:05 不可能写账本 |
+| 2026-12-05 | 盘后 E1 挂接：定稿 + 幂等 | 单测 `test_final_day_writes_and_is_idempotent` + 真实账本冒烟 | 单测：两次 `run_and_review` 后 `beginner_sessions` 只有 1 行、picks 仍 `002888.SZ@14.95`；真账本跑一次 `status=written`、19 行→19 行、12-04 payload 逐字段一致 | 12-04 定版不会被新 job 改写 |
+| 2026-12-05 | 盘后 E1 挂接：管道可见性 | 单测 `test_run_now_exposes_e1_status` | `run_now` 结果含 `e1_daily` 字段（status/reason/review），失败不打成管道失败但结果与 ERROR 日志可见 | 不用翻日志也能知道今天有没有记账 |
 
 ## 待实施 L3
 
