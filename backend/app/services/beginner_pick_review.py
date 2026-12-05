@@ -448,7 +448,13 @@ def summarize(log: dict[str, Any]) -> dict[str, Any]:
     settled = [s for s in sessions if s.get("settled") and int(s.get("next_close_n") or 0) > 0]
     win = sum(int(s.get("next_close_win") or 0) for s in settled)
     n = sum(int(s.get("next_close_n") or 0) for s in settled)
-    empty_days = sum(1 for s in sessions if s.get("pick_mode") == "e1_skip_regime")
+    empty_days = sum(
+        1
+        for s in sessions
+        if s.get("pick_mode") in {"e1_skip_regime", "e1_empty"}
+        or s.get("verdict") == "no_candidates"
+        or not (s.get("picks") or [])
+    )
     rose_n = 0
     rose_win = 0
     for session in sessions:

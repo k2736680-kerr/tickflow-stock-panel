@@ -236,16 +236,47 @@ def _math_half_up(expr: pl.Expr, decimals: int = 2) -> pl.Expr:
     return (expr * factor + 0.5).floor() / factor
 
 
+def _factor_shape(factors: pl.DataFrame) -> str:
+    """判断 ex_factor 是「事件比值」「累计水平」还是不可用。
+
+    三种形态的判别（按个股去重后看相邻交易日的变化）：
+      - ratio : 除权日一次性跳、其它日恰好 1（扁平占比高、且值在 1 附近）
+      - level : 除权日跳、其它日不变，但水平值远离 1（如 164.28）
+      - invalid: 每个交易日都在漂（非事件日也变），值又远离 1 —— 这种既不是
+        比值也不是水平。对它 cum_prod 会指数级塌缩（曾把 enriched 价格压到实价的
+        1e-4，12-01 前后每天差一倍）。
+
+    returns: "ratio" | "level" | "invalid" | "empty"
+    """
+    seq = factors.sort(["symbol", "trade_date"])
+    chg = pl.col("ex_factor") / pl.col("ex_factor").shift(1).over("symbol") - 1.0
+    stats = seq.with_columns(chg.alias("_chg")).filter(pl.col("_chg").is_not_null())
+    if stats.is_empty():
+        # 每只票只有一行：只有除权日才落库的稀疏事件表，按事件比值处理
+        return "ratio"
+    flat_share = float((stats["_chg"].abs() <= 1e-6).mean())
+    level_med = float(stats["ex_factor"].median())
+    if flat_share >= 0.8:
+        return "ratio" if 0.5 <= level_med <= 1.5 else "level"
+    if flat_share >= 0.5 and 0.5 <= level_med <= 1.5:
+        return "ratio"
+    return "invalid"
+
+
 def _apply_adj_factor(raw: pl.DataFrame, factors: pl.DataFrame) -> pl.DataFrame:
     """对 raw K 线应用前复权 (forward adjustment)。
 
-    adj_factor 结构: symbol, trade_date, ex_factor
-    ex_factor 含义: 每次除权事件的 pre/post 比值(个股级,非累积)。
+    adj_factor 结构: symbol, trade_date, ex_factor。先判形态再决定算法，
+    绝不对「累计水平」做 cum_prod：
 
-    前复权原理:
-      - 保持最新价格不变,将历史价格向下调整以消除除权缺口
-      - adjusted = raw × cumprod_at_D / total_cumprod
-      - 等价于: adjusted = raw / (该日期之后所有事件的 ex_factor 乘积)
+      - ratio（事件比值，值为 pre/post 比值）：
+            adjusted = raw × cumprod_at_D / total_cumprod
+      - level（累计水平，除权日才跳）：
+            adjusted = raw × level(D) / level(最新)      ← 只做除法，不累乘
+      - invalid（每天漂移、既非比值也非水平）：
+            不加复权，返回原始价（enriched 就是不复权实价，与日 K 同口径）
+
+    返回时追加 ex_rights 标记（当日是否有除权事件）。
     """
     if factors.is_empty():
         return raw
@@ -259,50 +290,63 @@ def _apply_adj_factor(raw: pl.DataFrame, factors: pl.DataFrame) -> pl.DataFrame:
     if factors.is_empty():
         return raw
 
-    # 去重 + 排序 + 累积乘积 (一趟完成)
-    factors_sorted = (
-        factors.sort(["symbol", "trade_date"])
-        .unique(subset=["symbol", "trade_date"])
-        .sort(["symbol", "trade_date"])
-        .with_columns(
-            pl.col("ex_factor").cum_prod().over("symbol").alias("cum_factor"),
-        )
-    )
+    factors = factors.sort(["symbol", "trade_date"]).unique(
+        subset=["symbol", "trade_date"], keep="last"
+    ).sort(["symbol", "trade_date"])
 
-    # 每个 symbol 的总累积因子
-    total_factors = (
-        factors_sorted
-        .group_by("symbol")
-        .agg(pl.col("cum_factor").last().alias("total_factor"))
-    )
+    shape = _factor_shape(factors)
+    if shape == "invalid":
+        logger.warning(
+            "adj_factor 形态不可用（非事件比值也非累计水平，%d 行 %d 只）：跳过前复权，"
+            "enriched 直接使用不复权价",
+            factors.height,
+            factors["symbol"].n_unique(),
+        )
+        return raw
 
     raw_sorted = raw.sort(["symbol", "date"])
+    price_cols = [c for c in ("open", "high", "low", "close") if c in raw_sorted.columns]
 
-    # join_asof backward: 每根 K 线取 <= 其 date 的最新累积因子
-    # 同时带 trade_date 列用于判断除权日标记
+    if shape == "level":
+        total = factors.group_by("symbol").agg(pl.col("ex_factor").last().alias("_total"))
+        df = raw_sorted.join_asof(
+            factors,
+            left_on="date",
+            right_on="trade_date",
+            by="symbol",
+            strategy="backward",
+        ).join(total, on="symbol", how="left")
+        # 水平值只在除权日变化；其余日子与前一交易日相同
+        is_ex = (
+            (pl.col("ex_factor") != pl.col("ex_factor").shift(1).over("symbol"))
+            & pl.col("ex_factor").is_not_null()
+        ).fill_null(False)
+        ratio = pl.col("ex_factor").fill_null(1.0) / pl.col("_total").fill_null(1.0)
+        return df.with_columns(
+            [pl.col(c) * ratio for c in price_cols] + [is_ex.alias("ex_rights")]
+        ).drop(["trade_date", "_total"])
+
+    # shape == "ratio"：稀疏事件表，累积乘积即累计因子
+    factors_sorted = factors.with_columns(
+        pl.col("ex_factor").cum_prod().over("symbol").alias("cum_factor"),
+    )
+    total_factors = factors_sorted.group_by("symbol").agg(
+        pl.col("cum_factor").last().alias("total_factor")
+    )
     df = raw_sorted.join_asof(
         factors_sorted.select("symbol", "trade_date", "cum_factor"),
         left_on="date",
         right_on="trade_date",
         by="symbol",
         strategy="backward",
-    )
+    ).join(total_factors, on="symbol", how="left")
 
-    # 补充 total_factor + 前复权 + 除权标记,一次 with_columns 完成
-    df = df.join(total_factors, on="symbol", how="left")
-
-    is_ex = pl.col("trade_date") == pl.col("date")
+    is_ex = (pl.col("trade_date") == pl.col("date")).fill_null(False)
     ratio = pl.col("cum_factor").fill_null(1.0) / pl.col("total_factor").fill_null(1.0)
-    price_cols = [c for c in ("open", "high", "low", "close") if c in df.columns]
 
-    df = df.with_columns(
-        [pl.col(c) * ratio for c in price_cols]
-        + [
-            is_ex.alias("ex_rights"),
-        ]
+    return df.with_columns(
+        [pl.col(c) * ratio for c in price_cols] + [is_ex.alias("ex_rights")]
     ).drop(["trade_date", "cum_factor", "total_factor"])
-
-    return df
 
 
 # ================================================================

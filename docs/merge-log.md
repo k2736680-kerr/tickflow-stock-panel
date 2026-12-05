@@ -14,6 +14,9 @@
 | 2026-12-05 | P1 | L3 | `app/services/beginner_picks.py::_load_e1_history` | E1 历史改读 `kline_daily` 原始日 K（配合新增 `repository.peek_recent_daily`），enriched 仅兜底；阈值 / 闸门 / 排序一行未改 | `enriched.close/high` 是前复权价，而 `adj_factor` 每天存的是累计因子水平、被 `_apply_adj_factor` 当事件比值 cum_prod，跨日尺度漂移（`enriched/daily` 收盘比中位：11-19 0.017 → 11-30 0.514 → 12-01 0.717 → 12-02 起 1.000），60 日窗口跨这些分区时 dd60 被系统性抹平 | `git revert <此 commit>`；策略逻辑无改动，回滚只影响取价 |
 | 2026-12-05 | P1 | L3 | `app/services/beginner_pick_review.py::settle_log` | 结算取价改用 `repository.get_raw_daily_batch`（原始日 K），不再用 enriched 前复权价；结算规则（T+1 开盘、1.5% 不追、+5%/20 日）未改 | 信号价是不复权收盘，成交却用复权价，gap 与 +5% 判定算歪：11-25 001366.SZ 修前 buy_open 8.58（假 -12% gap）→ 修后 9.82（真实 +0.3%）；11-04 603900.SH 修前「假成交」→ 修后高开 +1.87% 超限、`未成交` | 同上 |
 | 2026-12-05 | P1 | L2 | `app/tickflow/repository.py` | 新增 `peek_recent_daily()` / `get_raw_daily_batch()`（读 `kline_daily`，`scan_daily_parquet` 容忍混签名分区）与 `_daily_glob`；不改任何现有方法行为 | 给 E1 / 复盘提供不复权实价读取入口，避免它们为了取价去读 enriched | 纯新增方法，revert 即恢复 |
+| 2026-12-05 | P1 | L3 | `app/indicators/pipeline.py::_factor_shape` / `_apply_adj_factor`、`backend/tests/test_adj_factor.py` | 复权前先判因子形态（`ratio` / `level` / `invalid`）：`ratio` 保留 `cumprod`；`level` 改 `raw × level(t)/level(最新)` 不累乘；`invalid` 原样返回不复权并 warning。7 条单测 | `adj_factor` 是每天漂移的水平值，被当事件比值 `cum_prod`，复权价跨日塌缩（11-19 enriched 收盘仅为实价 1.7%） | `git revert <此 commit>`；E1/复盘不读 enriched，回滚只影响图表价 |
+| 2026-12-05 | P1 | L2 | `app/services/beginner_pick_review.py::summarize` | `empty_days` 由只认 `pick_mode == "e1_skip_regime"` 改为「`e1_empty` / `verdict == no_candidates` / 无名单」三者任一；结算规则不改 | 实际空仓日账本记的是 `e1_empty`，复盘汇总一直显示「空仓日 0」（真实 8 天），会把分母讲错 | 单行表达式，revert 即回 |
+| 2026-12-05 | P1 | 数据（enriched 重算） | 新增 `tools/parity/recompute_enriched_days.py`；重写 `kline_daily_enriched` 11-02~12-01 共 21 个分区 | 只重写 enriched 分区（旧分区备份到 `stockdesk-backup/enriched-dirty/<date>/`），保留混排分区里的港美行、只替换 A 股行；21 天 A 股 `max\|enr-raw\|=0` | 复原被因子口径带歪的 enriched 价格（11-04~12-01 收盘中位由实价 0.0~0.72 倍回到 1.0） | 分区备份可回灌，代码 revert 即回旧行为 |
 
 ## 口径对照
 
@@ -31,13 +34,27 @@
 | 2026-12-05 | E1 12-04 取价口径（同一份定稿数据） | 34 `daily` 002888.SZ 12-04 close 14.95、60 日高 22.37 | 修前（enriched 前复权）：dd60 通过 13、amt_q 4、量比 0、名单 0（假空仓）；修后（原始不复权）：dd60 702、amt_q 159、量比 9、名单 1（002888.SZ，信号价 14.95，dd60 -33.2%，amt_q 15.9，量比 2.08） | 空仓结论是 enriched 跨日尺度漂移造成的，已改取价并重定版 12-04 |
 | 2026-12-05 | E1 复盘取价（2026-11-25 / 11-04） | 34 `daily` 次开/T+1 | 11-25 001366.SZ：修前 buy_open 8.5829、判「命中」→ 修后 9.82（+0.3%）、12-01 摸 +5% 命中；11-04 603900.SH：修前 buy_open 0.0002、假成交 → 修后 5.44（+1.87% 高开超限）`未成交` | 结算已用原始价；因因子口径歪导致的假成交/假命中已消失 |
 
+## 已实施 L3 说明（2026-12-05，`adj_factor` 形态判据）
+
+`adj_factor/all.parquet` 的取证结论：73,191 行、5,577 只、2026-11-10~12-02，每只票**每个交易日一行**且值天天变（`000001.SZ` 164.28→164.78→…；`603900.SH` 1.9156→1.8998→…），`ex_factor` 日变动与该股当日原始收益负相关（斜率约 −0.18~−0.29）。既不是「除权日才跳的累计水平」，也不是「非事件日恒为 1 的事件比值」。另：`tf.klines.ex_factors` 当前返回 `PermissionError: 无除权因子查询权限`（免费档），`adj_factor_provider=same_as_daily`，所以无法靠重拉修数据。
+
+| 位置 | 实际改动 | 语义 |
+|---|---|---|
+| `backend/app/indicators/pipeline.py::_factor_shape` | 新增形态判据：相邻交易日变化 ≤1e-6 的占比 ≥0.8 时，值中位数在 [0.5,1.5] 判 `ratio` 否则 `level`；扁平占比 ≥0.5 且中位数在 [0.5,1.5] 也判 `ratio`；每票仅一行判 `ratio`；其余 `invalid` | 先认数据是什么，再决定怎么算 |
+| `backend/app/indicators/pipeline.py::_apply_adj_factor` | `ratio`：保留原 `cumprod` 路径（语义 pre/post，10 送 10 记 2.0）；`level`：改为 `raw × level(t)/level(最新)`，不做累乘，`ex_rights` 按「水平值相对前一交易日是否变化」判；`invalid`：原样返回 raw + `logger.warning` | 不再对累计水平做 `cum_prod`；不可用因子直接不参与复权 |
+| `backend/tests/test_adj_factor.py` | 7 条：ratio 稀疏事件 / level 密集恒定 / invalid 漂移 / level 连续且仅事件日 `ex_rights` / ratio 连续 / invalid 原样返回 / 空因子透传 | 覆盖三种形态与回归 |
+
+回滚方式：`git revert <此 commit>`。E1 与复盘不读 enriched，回滚只影响 enriched / 图表价格。
+
+| 2026-12-05 | enriched 重算后收盘价 vs 原始日 K（11-02~12-04，逐日全样本 join） | `kline_daily.close` | 24 个交易日 `max\|enr-raw\|` 全为 0；唯一非零 11-02 = 2.6，落在 3 只未重算的 `.HK` 旧行（A 股行 0） | enriched 已与不复权实价一致 |
+| 2026-12-05 | 抽样连续性（000001.SZ / 600519.SH / 002888.SZ，11-19 / 11-30 / 12-01 / 12-04） | 手工日收益 | enriched 与 raw 逐个相等（000001：+1.50% / −0.49% / +0.25%），无事件倍跳 | 修复后无残留跳变 |
+| 2026-12-05 | 重算后 12-04 E1 只读复跑（`run --dry-run`，不写账本） | 定版账本 12-04 行 | dd60 702、amt_q 159、量比 9、名单 1 只 002888.SZ 信号价 14.95，与账本完全一致 | 重算未触碰 E1 阈值/闸门/取价 |
+| 2026-12-05 | 复盘可复现（001366.SZ 11-25、603813.SH 11-17） | 原始日 K 手算 | 001366：信号 9.79 / 次开 9.82 / 阈值 10.311 / 12-01 高 10.55 → 命中；603813：信号价账本 22.02（现行分区 21.96）/ 次开 21.66 / 阈值 22.743 / 11-19 高 22.9 → 命中 | 复盘结论可用；账本与事后修订分区的 0.27% 差已记档 |
+
 ## 待实施 L3
 
-`adj_factor` 口径归一 + enriched 全量重算（未做，等决策）：
+（空）
 
-- 现象：`data/adj_factor/all.parquet`（73,191 行，5,577 只，2026-11-10~12-02）每行 `ex_factor` 是**当日累计复权水平**（`000001.SZ` 164.28、`603900.SH` 1.96），不是当日事件比值；`_apply_adj_factor` 按「事件比值」做 `cum_prod` 后，复权价跨日以因子速度漂移。
-- 影响：`kline_daily_enriched` 的 `open/high/low/close` 在 11-10 之后不可信（11-19 中位只有实价的 1.7%）；凡读 enriched 价格的多日指标（K 线图复权价、dd60、动量）都会歪。E1/复盘已改为读原始日 K，绕开该问题；但 enriched 本身仍错。
-- 建议修法：先按 `ex_factor` 归一化为事件比值（同日 level / 前日 level），再复权；然后全量重算 enriched（300 日 × ~5,575 只）。属全量重算，本轮不做。
 
 ## 已实施 L3 说明（2026-12-04）
 
